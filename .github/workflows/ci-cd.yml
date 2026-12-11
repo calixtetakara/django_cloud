@@ -1,0 +1,73 @@
+name: Django API CI/CD (Staging & Production)
+
+on:
+  push:
+    branches:
+      - main
+      - staging
+  pull_request:
+    branches:
+      - main
+      - staging
+
+jobs:
+  # JOB 1 : Tests unitaires Django
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Django tests
+        env:
+          DJANGO_SECRET_KEY: "ci-test-secret-key"
+          DJANGO_DEBUG: "True"
+        run: python manage.py test
+
+  # JOB 2 : Construction et publication de l'image Docker taguée selon la branche
+  build-and-push:
+    runs-on: ubuntu-latest
+    needs: [test]
+    if: ${{ github.event_name == 'push' }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to GitHub Container Registry
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          tags: ghcr.io/${{ github.repository_owner }}/django-health-api:${{ github.ref_name }}
+
+  # JOB 3A : Déploiement automatique en STAGING
+  deploy-staging:
+    runs-on: ubuntu-latest
+    needs: [build-and-push]
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' }}
+    steps:
+      - name: Trigger Staging Deploy
+        run: curl -f "${{ secrets.RENDER_STAGING_HOOK }}"
+
+  # JOB 3B : Déploiement automatique en PRODUCTION
+  deploy-production:
+    runs-on: ubuntu-latest
+    needs: [build-and-push]
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    steps:
+      - name: Trigger Production Deploy
+        run: curl -f "${{ secrets.RENDER_PROD_HOOK }}"
